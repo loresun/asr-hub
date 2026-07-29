@@ -21,8 +21,9 @@ pip install -r requirements.txt && python3 run.py     # → http://127.0.0.1:831
 
 零配置：SQLite 库自建，不需要装数据库、不需要建表。
 
-**唯一的真依赖是一个 ASR 后端**，默认指 `http://127.0.0.1:8011`。
-任何提供下面这么一个接口的服务都能顶上（作者用的是 coli + SenseVoice 起的本机服务）：
+**唯一的真依赖是一个 ASR 后端**，默认指 `http://127.0.0.1:8011`
+（[coli-asr-service](https://github.com/loresun/coli-asr-service) 的调度器，单机版是 `:8010`）。
+任何提供下面这么一个接口的服务都能顶上：
 
 ```
 POST /asr/batch    multipart: file=<音频>  →  {"text": "..."}
@@ -206,11 +207,12 @@ python3 -m pytest
 
 ## 搭配
 
-**ASR 后端**用什么都行，只要满足上面那两个接口。几个能直接用的选择：
+**ASR 后端**用什么都行，只要满足上面那两个接口：
 
-- 自己用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) / SenseVoice /
-  faster-whisper 包一个 30 行的 FastAPI 壳子。
-- 或者任何已有的转写服务，套一层适配把返回改成 `{"text": ...}`。
+- [coli-asr-service](https://github.com/loresun/coli-asr-service) —— `npm install && npm start`
+  就是一个本机 ASR 服务，模型常驻内存；多机时再起它的调度器，asr-hub 这边地址不用改。
+- 或者自己用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) / faster-whisper
+  包一个 30 行的 FastAPI 壳子，也能顶。
 
 **现成的调用方例子**：[podcast-hub](https://github.com/loresun/podcast-hub)
 —— 播客采集项目，一行记录等着被填转写，正是 sqlite 回写这条路的典型用法。
