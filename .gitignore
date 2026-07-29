@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.DS_Store
+.pytest_cache/
+
+# 本机数据：任务库和临时音频都不进仓库
+.data/
+media/
+logs/

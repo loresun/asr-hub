@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}asr-hub{% endblock %}</title>
+    <link rel="stylesheet" href="/static/css/app.css?v={{ version }}">
+    <script src="/static/js/common.js?v={{ version }}"></script>
+    <script defer src="/static/vendor/alpine.min.js"></script>
+    {% block head %}{% endblock %}
+</head>
+<body{% block body_attrs %}{% endblock %}>
+<header class="topbar">
+    <div class="topbar-inner">
+        <span class="brand"><span class="brand-dot"></span>asr-hub</span>
+        <nav class="nav">
+            <a href="/" class="{% block nav_jobs %}{% endblock %}">任务</a>
+            <a href="/targets" class="{% block nav_targets %}{% endblock %}">回写目标</a>
+        </nav>
+        <a href="/docs" class="muted" style="font-size:12px" title="OpenAPI 文档">API</a>
+    </div>
+</header>
+<main>
+    {% block content %}{% endblock %}
+</main>
+</body>
+</html>

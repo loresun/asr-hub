@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+{% block title %}回写目标 - asr-hub{% endblock %}
+{% block nav_targets %}active{% endblock %}
+{% block body_attrs %} x-data="targetsPage()" x-init="init()"{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1 class="page-title">回写目标</h1>
+        <p class="page-sub">
+            告诉 asr-hub「转写完了写进哪个库的哪张表、哪几列装什么」，之后提交任务时只要给
+            目标名字 + 对方主键值。<strong>注册时会实测连一次、校验表和列真的存在</strong>，配错当场报。
+        </p>
+    </div>
+    <div class="toolbar" style="margin:0">
+        <button class="btn" @click="showNew = !showNew">＋ 注册目标</button>
+    </div>
+</div>
+
+<section class="card" style="padding:14px; margin-bottom:18px" x-show="showNew" x-cloak>
+    <div class="toolbar">
+        <input type="text" style="width:150px" x-model="form.name" placeholder="名字 podcast-hub">
+        <input type="text" class="search" style="flex:1;max-width:none" x-model="form.db_path"
+               placeholder="SQLite 文件绝对路径 /path/to/xxx.db">
+        <input type="text" style="width:170px" x-model="form.table" placeholder="表名 podcast_episodes">
+        <input type="text" style="width:110px" x-model="form.key_column" placeholder="主键列 id">
+    </div>
+    <div class="toolbar">
+        <input type="text" style="width:150px" x-model="form.raw_column" placeholder="原始稿列 raw_transcript">
+        <input type="text" style="width:150px" x-model="form.polished_column" placeholder="润色稿列 polished_text">
+        <input type="text" style="width:150px" x-model="form.chars_column" placeholder="字数列（可选）">
+    </div>
+    <div class="toolbar">
+        <input type="text" style="width:150px" x-model="form.status_column" placeholder="状态列（可选）">
+        <input type="text" style="width:100px" x-model="form.status_done" placeholder="成功值 done">
+        <input type="text" style="width:100px" x-model="form.status_failed" placeholder="失败值 failed">
+        <input type="text" style="width:150px" x-model="form.provider_column" placeholder="引擎列（可选）">
+        <input type="text" style="width:150px" x-model="form.error_column" placeholder="错误列（可选）">
+        <button class="btn btn-primary" @click="save()" :disabled="saving">
+            <span x-show="saving" class="spin"></span>
+            <span x-text="saving ? '校验中…' : '注册并自检'"></span>
+        </button>
+    </div>
+    <p class="muted" style="margin-bottom:0">
+        表名列名只允许字母/数字/下划线 —— 它们要拼进 SQL，不能当参数传，所以这里卡死。
+        主键值在提交任务时给，是参数化绑定的。
+    </p>
+</section>
+
+<div class="card table-wrap">
+    <table>
+        <thead>
+        <tr><th>名字</th><th>库 / 表</th><th>列映射</th><th>状态</th><th class="num">已写</th><th>最近</th><th></th></tr>
+        </thead>
+        <tbody>
+        <template x-for="t in targets" :key="t.name">
+            <tr>
+                <td>
+                    <div style="font-weight:600" x-text="t.name"></div>
+                    <div class="muted" style="font-size:12px" x-text="t.description || ''"></div>
+                </td>
+                <td>
+                    <div class="mono muted wrap-url" x-text="t.db_path"></div>
+                    <div class="mono" x-text="`${t.table}.${t.key_column}`"></div>
+                </td>
+                <td class="mono" style="font-size:11px">
+                    <div x-show="t.raw_column" x-text="`raw → ${t.raw_column}`"></div>
+                    <div x-show="t.polished_column" x-text="`polished → ${t.polished_column}`"></div>
+                    <div x-show="t.status_column" x-text="`status → ${t.status_column} (${t.status_done}/${t.status_failed})`"></div>
+                </td>
+                <td>
+                    <span class="badge" :class="t.enabled ? 'badge-done' : 'badge-deleted'"
+                          x-text="t.enabled ? '启用' : '停用'"></span>
+                    <span class="badge badge-failed" x-show="t.last_error" :title="t.last_error">上次出错</span>
+                </td>
+                <td class="num" x-text="$ah.num(t.write_count)"></td>
+                <td class="muted" x-text="$ah.date(t.last_write_at)"></td>
+                <td class="row-actions">
+                    <button class="btn btn-sm" @click="test(t)">自检</button>
+                    <button class="btn btn-sm" @click="toggle(t)" x-text="t.enabled ? '停用' : '启用'"></button>
+                    <button class="btn btn-sm danger" @click="remove(t)">删除</button>
+                </td>
+            </tr>
+        </template>
+        </tbody>
+    </table>
+    <div class="empty" x-show="!targets.length" x-cloak>
+        还没有回写目标 —— 不注册也能用，任务结果自己 GET /api/jobs/{id}/result 取
+    </div>
+</div>
+
+<script>
+function targetsPage() {
+    return {
+        targets: [], showNew: false, saving: false,
+        form: { name: '', db_path: '', table: '', key_column: 'id',
+                raw_column: '', polished_column: '', chars_column: '',
+                status_column: '', status_done: 'done', status_failed: 'failed',
+                provider_column: '', error_column: '' },
+
+        init() { return this.load(); },
+
+        async load() {
+            try { this.targets = (await window.ah.api('/api/targets')).targets; }
+            catch (e) { window.ah.toast(e.message); }
+        },
+
+        async save() {
+            this.saving = true;
+            try {
+                const body = {};
+                for (const [k, v] of Object.entries(this.form)) body[k] = v.trim() || null;
+                body.name = this.form.name.trim();
+                body.key_column = this.form.key_column.trim() || 'id';
+                body.status_done = this.form.status_done.trim() || 'done';
+                body.status_failed = this.form.status_failed.trim() || 'failed';
+                const data = await window.ah.post('/api/targets', body);
+                window.ah.toast(`已注册：${data.probe.table} 有 ${data.probe.rows} 行，可写 ${data.probe.writable_columns.length} 列`);
+                this.showNew = false;
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); } finally { this.saving = false; }
+        },
+
+        async test(target) {
+            try {
+                const data = await window.ah.post(`/api/targets/${target.name}/test`, {});
+                window.ah.toast(data.ok ? `自检通过：${data.table} 有 ${data.rows} 行` : `自检失败：${data.message}`);
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        async toggle(target) {
+            try {
+                await window.ah.patch(`/api/targets/${target.name}`, { enabled: !target.enabled });
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        async remove(target) {
+            if (!confirm(`删除回写目标「${target.name}」？历史任务记录会保留，对方的库不受任何影响。`)) return;
+            try {
+                await window.ah.del(`/api/targets/${target.name}`);
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); }
+        }
+    };
+}
+</script>
+{% endblock %}

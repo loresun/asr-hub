@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% block title %}任务详情 - asr-hub{% endblock %}
+{% block nav_jobs %}active{% endblock %}
+{% block body_attrs %} x-data="jobPage({{ job_id }})" x-init="init()"{% endblock %}
+
+{% block content %}
+<div x-show="!job" x-cloak class="empty">加载中…</div>
+
+<template x-if="job">
+<div>
+    <div class="page-head">
+        <div style="min-width:0">
+            <h1 class="page-title" x-text="job.title || ('任务 #' + job.id)"></h1>
+            <p class="page-sub">
+                <span class="badge" :class="$ah.statusClass(job.status)" x-text="$ah.statusLabel(job.status)"></span>
+                <span x-text="$ah.date(job.created_at)"></span>
+                <span x-show="job.provider"> · <span x-text="job.provider"></span></span>
+            </p>
+        </div>
+        <div class="toolbar" style="margin:0">
+            <button class="btn" @click="retry(false)">重试</button>
+            <button class="btn" @click="retry(true)">强制重跑</button>
+            <button class="btn" @click="redeliver()" x-show="job.sink_kind !== 'none'">重放回流</button>
+            <button class="btn danger" @click="cancel()" x-show="!['done','failed','skipped','cancelled'].includes(job.status)">取消</button>
+        </div>
+    </div>
+
+    <div class="detail">
+        <div>
+            <dl class="kv">
+                <dt>来源</dt><dd><span class="badge badge-muted" x-text="job.source_kind"></span></dd>
+                <dt></dt><dd class="mono" style="word-break:break-all" x-text="job.source_ref"></dd>
+                <dt>语言</dt><dd x-text="job.language"></dd>
+                <dt>platform 戳</dt><dd x-text="job.platform || '—'"></dd>
+                <dt>润色</dt><dd x-text="job.polish ? '开' : '关'"></dd>
+                <dt>尝试次数</dt><dd x-text="job.attempts"></dd>
+                <dt>音频体积</dt><dd x-text="$ah.bytes(job.bytes)"></dd>
+                <dt>原始字数</dt><dd x-text="$ah.num(job.raw_chars)"></dd>
+                <dt>润色字数</dt><dd x-text="$ah.num(job.polished_chars)"></dd>
+                <dt>external_id</dt><dd class="mono" x-text="job.external_id || '—'"></dd>
+            </dl>
+
+            <div class="section">
+                <h2 class="section-title">结果回流</h2>
+                <dl class="kv">
+                    <dt>方式</dt><dd><span class="badge badge-info" x-text="$ah.sinkLabel(job.sink_kind)"></span></dd>
+                    <template x-if="job.sink_kind === 'sqlite'">
+                        <dt>目标</dt>
+                    </template>
+                    <template x-if="job.sink_kind === 'sqlite'">
+                        <dd><a href="/targets" x-text="job.target_name"></a>
+                            <span class="mono muted" x-text="`主键 ${job.target_key}`"></span></dd>
+                    </template>
+                    <template x-if="job.sink_kind === 'webhook'">
+                        <dt>回调</dt>
+                    </template>
+                    <template x-if="job.sink_kind === 'webhook'">
+                        <dd class="mono" style="word-break:break-all">
+                            <span x-text="job.callback_url"></span>
+                            <span class="badge" :class="job.callback_status >= 200 && job.callback_status < 300 ? 'badge-done' : 'badge-failed'"
+                                  x-show="job.callback_status" x-text="`HTTP ${job.callback_status}`"></span>
+                        </dd>
+                    </template>
+                </dl>
+                <div class="section" x-show="job.sink_error">
+                    <div class="badge badge-failed">回流出错</div>
+                    <pre class="code" x-text="job.sink_error"></pre>
+                </div>
+            </div>
+
+            <div class="section" x-show="job.error">
+                <h2 class="section-title">最近错误</h2>
+                <pre class="code" x-text="job.error"></pre>
+            </div>
+        </div>
+
+        <div>
+            <div class="section" style="margin-top:0">
+                <h2 class="section-title">
+                    转写正文
+                    <button class="btn btn-sm" @click="kind = kind === 'polished' ? 'raw' : 'polished'"
+                            x-text="kind === 'polished' ? '看原始转写' : '看润色稿'"></button>
+                    <button class="btn btn-sm" @click="copyText()">复制</button>
+                </h2>
+                <div class="prose" x-text="text || '（还没有结果）'"></div>
+            </div>
+        </div>
+    </div>
+</div>
+</template>
+
+<script>
+function jobPage(jobId) {
+    return {
+        jobId, job: null, kind: 'polished', timer: null,
+
+        async init() {
+            await this.load();
+            this.timer = setInterval(() => {
+                if (this.job && ['done', 'failed', 'skipped', 'cancelled'].includes(this.job.status)) return;
+                this.load();
+            }, 5000);
+        },
+
+        get text() {
+            if (!this.job) return '';
+            return this.kind === 'raw' ? (this.job.raw_text || '') : (this.job.polished_text || this.job.raw_text || '');
+        },
+
+        async load() {
+            try { this.job = (await window.ah.api(`/api/jobs/${this.jobId}`)).job; }
+            catch (e) { window.ah.toast(e.message); }
+        },
+
+        async retry(force) {
+            try {
+                await window.ah.post(`/api/jobs/${this.jobId}/retry`, { force });
+                window.ah.toast('已重新入队');
+                setTimeout(() => this.load(), 1200);
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        async redeliver() {
+            try {
+                const data = await window.ah.post(`/api/jobs/${this.jobId}/deliver`, {});
+                window.ah.toast(data.ok ? `回流成功（${data.sink}${data.rows !== undefined ? ' ' + data.rows + ' 行' : ''}）` : `失败：${data.error}`);
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        async cancel() {
+            if (!confirm('取消这个任务？')) return;
+            try {
+                await window.ah.post(`/api/jobs/${this.jobId}/cancel`, {});
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        copyText() {
+            navigator.clipboard.writeText(this.text || '').then(() => window.ah.toast('已复制'));
+        }
+    };
+}
+</script>
+{% endblock %}

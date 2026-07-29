@@ -1,0 +1,249 @@
+{% extends "base.html" %}
+{% block title %}任务 - asr-hub{% endblock %}
+{% block nav_jobs %}active{% endblock %}
+{% block body_attrs %} x-data="jobsPage()" x-init="init()"{% endblock %}
+
+{% block content %}
+<div class="page-head">
+    <div>
+        <h1 class="page-title">任务队列</h1>
+        <p class="page-sub">丢音频进来 → 排队 → 转写 → 润色 → 结果回流给你（写回你的库 / 回调 / 自取）</p>
+    </div>
+    <div class="toolbar" style="margin:0">
+        <button class="btn" @click="showNew = !showNew">＋ 新建任务</button>
+        <button class="btn" @click="run()">排空队列</button>
+        <button class="btn" @click="retryFailed()">重试失败</button>
+    </div>
+</div>
+
+<section class="stats">
+    <template x-for="card in cards" :key="card.key">
+        <div class="stat">
+            <div class="stat-label" x-text="card.label"></div>
+            <div class="stat-value" :class="card.tone" x-text="$ah.num(counts[card.key] || 0)"></div>
+        </div>
+    </template>
+</section>
+
+<section class="card" style="padding:14px; margin-bottom:18px" x-show="!backend.healthy" x-cloak>
+    <div class="badge badge-failed">ASR 后端不可达</div>
+    <span class="muted mono" x-text="backend.url"></span>
+    <div class="muted" x-text="backend.message"></div>
+</section>
+
+<!-- 新建任务 -->
+<section class="card" style="padding:14px; margin-bottom:18px" x-show="showNew" x-cloak>
+    <div class="toolbar">
+        <select x-model="form.mode">
+            <option value="url">音频直链</option>
+            <option value="path">本机路径</option>
+            <option value="upload">上传文件</option>
+        </select>
+        <input type="text" class="search" style="flex:1;max-width:none" x-model="form.ref"
+               x-show="form.mode !== 'upload'"
+               :placeholder="form.mode === 'url' ? 'https://.../episode.m4a' : '/绝对路径/audio.mp3'">
+        <input type="file" x-show="form.mode === 'upload'" @change="form.file = $event.target.files[0]"
+               accept="audio/*,video/*">
+        <input type="text" class="search" style="max-width:220px" x-model="form.title" placeholder="标题（可选，看板好认）">
+    </div>
+    <div class="toolbar">
+        <label class="muted"><input type="checkbox" x-model="form.polish"> 润色</label>
+        <input type="text" style="width:110px" x-model="form.language" placeholder="语言 zh">
+        <input type="text" style="width:130px" x-model="form.platform" placeholder="platform 戳（可选）">
+        <select x-model="form.target">
+            <option value="">不回写（自己来取）</option>
+            <template x-for="t in targets" :key="t.name">
+                <option :value="t.name" x-text="`写回 ${t.name}`"></option>
+            </template>
+        </select>
+        <input type="text" style="width:150px" x-model="form.targetKey" x-show="form.target"
+               placeholder="对方主键值">
+        <input type="text" class="search" style="max-width:260px" x-model="form.callbackUrl"
+               x-show="!form.target" placeholder="或 webhook 回调 URL（可选）">
+        <button class="btn btn-primary" @click="submit()" :disabled="submitting">
+            <span x-show="submitting" class="spin"></span>
+            <span x-text="submitting ? '提交中…' : '提交'"></span>
+        </button>
+    </div>
+</section>
+
+<div class="toolbar">
+    <input type="search" class="search" x-model="keyword" @keydown.enter="reload()" placeholder="搜标题 / 来源 / external_id">
+    <select x-model="status" @change="reload()">
+        <option value="">全部状态</option>
+        <template x-for="s in statuses" :key="s">
+            <option :value="s" x-text="$ah.statusLabel(s)"></option>
+        </template>
+    </select>
+    <select x-model="target" @change="reload()">
+        <option value="">全部回写目标</option>
+        <template x-for="t in targets" :key="t.name">
+            <option :value="t.name" x-text="t.name"></option>
+        </template>
+    </select>
+    <button class="btn btn-sm" @click="reload()">应用</button>
+    <span class="muted" x-show="loading" x-cloak><span class="spin"></span> 加载中</span>
+    <span class="muted" style="margin-left:auto" x-text="`共 ${total} 条`"></span>
+</div>
+
+<div class="card table-wrap">
+    <table>
+        <thead>
+        <tr><th>任务</th><th>来源</th><th>状态</th><th class="num">字数</th><th>回流</th><th>提交</th><th></th></tr>
+        </thead>
+        <tbody>
+        <template x-for="j in jobs" :key="j.id">
+            <tr>
+                <td>
+                    <a :href="j.page_url" style="font-weight:600" x-text="j.title || ('任务 #' + j.id)"></a>
+                    <div class="muted mono" style="font-size:11px" x-show="j.external_id" x-text="j.external_id"></div>
+                </td>
+                <td><span class="badge badge-muted" x-text="j.source_kind"></span>
+                    <span class="mono muted wrap-url" x-text="j.source_ref"></span></td>
+                <td>
+                    <span class="badge" :class="$ah.statusClass(j.status)" x-text="$ah.statusLabel(j.status)"
+                          :title="j.error || ''"></span>
+                    <span class="badge badge-muted" x-show="j.attempts > 1" x-text="`第 ${j.attempts} 次`"></span>
+                </td>
+                <td class="num" x-text="j.polished_chars || j.raw_chars || '—'"></td>
+                <td>
+                    <span class="badge" :class="j.sink_kind === 'none' ? 'badge-muted' : 'badge-info'"
+                          x-text="$ah.sinkLabel(j.sink_kind)"></span>
+                    <span class="muted" x-show="j.target_name" x-text="`${j.target_name}#${j.target_key}`"></span>
+                    <span class="badge badge-failed" x-show="j.callback_status && (j.callback_status < 200 || j.callback_status >= 300)"
+                          x-text="`HTTP ${j.callback_status}`"></span>
+                </td>
+                <td class="muted" x-text="$ah.date(j.created_at)"></td>
+                <td class="row-actions">
+                    <button class="btn btn-sm" @click="retry(j)">重试</button>
+                </td>
+            </tr>
+        </template>
+        </tbody>
+    </table>
+    <div class="empty" x-show="!loading && !jobs.length" x-cloak>还没有任务</div>
+</div>
+
+<div class="pager">
+    <button class="btn btn-sm" @click="prev()" :disabled="offset === 0">上一页</button>
+    <span x-text="`${offset + 1} - ${Math.min(offset + limit, total)} / ${total}`"></span>
+    <button class="btn btn-sm" @click="next()" :disabled="offset + limit >= total">下一页</button>
+</div>
+
+<script>
+function jobsPage() {
+    return {
+        jobs: [], total: 0, counts: {}, targets: [], loading: false,
+        backend: { healthy: true }, timer: null,
+        keyword: '', status: '', target: '', limit: 50, offset: 0,
+        showNew: false, submitting: false,
+        form: { mode: 'url', ref: '', title: '', polish: true, language: 'zh',
+                platform: '', target: '', targetKey: '', callbackUrl: '', file: null },
+        statuses: ['queued', 'fetching', 'transcribing', 'polish_pending', 'polishing',
+                   'done', 'failed', 'skipped', 'cancelled'],
+        cards: [
+            { key: 'queued', label: '排队中', tone: 'warn' },
+            { key: 'transcribing', label: '转写中', tone: '' },
+            { key: 'polish_pending', label: '待润色', tone: '' },
+            { key: 'done', label: '已完成', tone: 'ok' },
+            { key: 'failed', label: '失败', tone: 'err' },
+            { key: 'skipped', label: '已跳过', tone: '' }
+        ],
+
+        async init() {
+            await Promise.all([this.load(), this.loadTargets(), this.loadBackend()]);
+            this.timer = setInterval(() => this.load(), 8000);
+        },
+
+        reload() { this.offset = 0; return this.load(); },
+
+        async load() {
+            this.loading = true;
+            try {
+                const params = new URLSearchParams({ limit: this.limit, offset: this.offset });
+                if (this.status) params.set('status', this.status);
+                if (this.target) params.set('target', this.target);
+                if (this.keyword.trim()) params.set('keyword', this.keyword.trim());
+                const data = await window.ah.api('/api/jobs?' + params);
+                this.jobs = data.jobs; this.total = data.total; this.counts = data.counts;
+            } catch (e) { /* 轮询失败不弹提示，免得刷屏 */ } finally { this.loading = false; }
+        },
+
+        async loadTargets() {
+            try { this.targets = (await window.ah.api('/api/targets')).targets; }
+            catch (e) { window.ah.toast(e.message); }
+        },
+
+        async loadBackend() {
+            try { this.backend = await window.ah.api('/api/queue/backend'); }
+            catch (e) { this.backend = { healthy: false, message: e.message }; }
+        },
+
+        async submit() {
+            const f = this.form;
+            if (f.mode !== 'upload' && !f.ref.trim()) { window.ah.toast('先填来源'); return; }
+            if (f.mode === 'upload' && !f.file) { window.ah.toast('先选文件'); return; }
+            if (f.target && !f.targetKey.trim()) { window.ah.toast('选了回写目标就要给对方主键'); return; }
+            this.submitting = true;
+            try {
+                let data;
+                if (f.mode === 'upload') {
+                    const form = new FormData();
+                    form.append('file', f.file);
+                    if (f.title) form.append('title', f.title);
+                    if (f.language) form.append('language', f.language);
+                    if (f.platform) form.append('platform', f.platform);
+                    form.append('polish', f.polish ? 'true' : 'false');
+                    if (f.target) { form.append('target', f.target); form.append('target_key', f.targetKey); }
+                    if (!f.target && f.callbackUrl) form.append('callback_url', f.callbackUrl);
+                    const resp = await fetch('/api/jobs/upload', { method: 'POST', body: form });
+                    data = await resp.json();
+                    if (!resp.ok) throw new Error(data.detail || resp.statusText);
+                } else {
+                    data = await window.ah.post('/api/jobs', {
+                        [f.mode === 'url' ? 'audio_url' : 'audio_path']: f.ref.trim(),
+                        title: f.title || null,
+                        language: f.language || null,
+                        platform: f.platform || null,
+                        polish: f.polish,
+                        target: f.target || null,
+                        target_key: f.target ? f.targetKey : null,
+                        callback_url: !f.target && f.callbackUrl ? f.callbackUrl : null
+                    });
+                }
+                window.ah.toast(data.deduplicated ? '已有同名任务在跑' : `任务 #${data.job.id} 已提交`);
+                this.form.ref = ''; this.form.title = ''; this.form.file = null;
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); } finally { this.submitting = false; }
+        },
+
+        async run() {
+            try {
+                await window.ah.post('/api/queue/run', {});
+                window.ah.toast('后台排空已触发');
+                setTimeout(() => this.load(), 1500);
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        async retryFailed() {
+            try {
+                const data = await window.ah.post('/api/queue/run', { retry_failed: true });
+                window.ah.toast(`重置 ${data.reset_count} 条失败`);
+                await this.load();
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        async retry(job) {
+            try {
+                await window.ah.post(`/api/jobs/${job.id}/retry`, {});
+                window.ah.toast('已重新入队');
+                setTimeout(() => this.load(), 1200);
+            } catch (e) { window.ah.toast(e.message); }
+        },
+
+        prev() { this.offset = Math.max(0, this.offset - this.limit); return this.load(); },
+        next() { this.offset += this.limit; return this.load(); }
+    };
+}
+</script>
+{% endblock %}
